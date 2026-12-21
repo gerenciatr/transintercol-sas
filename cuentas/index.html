@@ -4,6 +4,7 @@
 @media(max-width:700px){main{padding:10px}.grid{gap:0}.two{grid-template-columns:1fr}section,article{padding:14px;margin-bottom:10px}.tools>*{max-width:100%}.bar{gap:6px}.brand{font-size:17px}nav{order:4;width:100%}label{min-width:0}.num{font-size:23px}}
 @media print{header,button,.tools,dialog,.noPrint{display:none!important}main,section{padding:0}.scroll{overflow:visible;max-height:none}td,th{font-size:9px;padding:4px;white-space:normal}article{break-inside:avoid}.hero,.hero small{color:black}@page{size:landscape;margin:10mm}}
 .service{display:grid;grid-template-columns:1fr 1fr 1.45fr;align-items:center;gap:24px;padding:20px 0;border-top:1px solid #e5edf3;overflow-wrap:anywhere}.service .tools{justify-content:end;margin:0}.service .track{margin:6px 0;height:6px}.service button{padding:8px 11px}.service input{accent-color:#007968}summary{cursor:pointer;color:#39607a}#multi{position:sticky;top:6px;z-index:2}dialog{max-height:91dvh;overflow:auto}form input,form select{width:100%}@media(max-width:950px){.service{grid-template-columns:1fr;gap:12px}.service .tools{justify-content:start}}
+.pickBox{background:#f2f7f9;border:1px solid #d8e6ed;padding:12px;border-radius:12px}.pickBox input[type=search]{margin-top:8px}.pickBox .line{margin:6px 0;gap:4px}.pickBox button{padding:6px 10px;font-size:12px}#pickList{max-height:195px;overflow:auto}.pickItem{display:flex;align-items:center;gap:12px;background:white;border-radius:8px;padding:9px;margin:4px 0;cursor:pointer;overflow-wrap:anywhere}.pickItem:has(:checked){background:#dcf6ed;color:#086757}.pickItem input[type=checkbox]{width:19px;height:19px;flex:none;accent-color:#007968}.pickItem b{color:#152f48}
 </style>
 <header><div class="bar"><div class="brand"><i>❯❯❯</i> TRANSINTERCOL</div><div class="grow"></div><nav id="nav"></nav><button id="exit" hidden onclick="logout()">Salir ↗</button></div></header>
 <main id="main"></main><dialog id="box"></dialog>
@@ -89,8 +90,37 @@ if(!Number.isSafeInteger(v)||o.mode==='pct'&&v>10000)return 'Revisa el valor o p
 if(used&&!confirm('El cambio recalculará todos los registros de este proyecto. ¿Continuar?'))return;
 save(d=>{let next={id:p.id,n,mode:o.mode,side:o.side,v};if(p.n)d.p[i]=next;else d.p.push(next)})},p.n&&!used?()=>{if(pid===p.id)pid='';save(d=>d.p.splice(i,1))}:null);
 (f.oninput=()=>{$('hint').textContent=f.elements.mode.value==='pct'?'El porcentaje se aplica a la ganancia o pérdida después de gastos comunes. La otra parte recibe el porcentaje restante.':'Se asigna hasta el monto indicado con las ganancias disponibles. El excedente o la pérdida corresponde a la otra parte.'})()}
+function availableForInvoice(projectId){
+ const used=new Set(db.r.filter(x=>x.k==='f').flatMap(x=>manifests(x.man)));
+ return bills().filter(b=>b.p===projectId&&!b.link&&!used.has(b.man)).sort((a,b)=>b.d.localeCompare(a.d)||a.man.localeCompare(b.man,'es',{numeric:true}))
+}
+function invoicePicker(form,selected,seed){
+ const projectField=form.elements.p,search=$('findMan'),list=$('pickList'),bulk=$('pickAll'),count=$('pickCount');
+ let available=[],visible=[];
+ function summary(){
+  count.textContent=selected.size+' de '+available.length+' seleccionados';
+  bulk.disabled=!visible.some(b=>b.id!==seed?.id);
+  bulk.textContent=visible.length&&visible.every(b=>selected.has(b.man))?'Desmarcar visibles':'Seleccionar visibles'
+ }
+ function draw(){
+  let term=search.value.toLowerCase().trim();
+  visible=available.filter(b=>[b.man,b.desc,b.d].join(' ').toLowerCase().includes(term));
+  list.innerHTML=visible.map((b,i)=>'<label class="pickItem"><input type="checkbox" data-pos="'+i+'" '+(selected.has(b.man)?'checked ':'')+(seed?.id===b.id?'disabled':'')+'><span><b>'+esc(b.man)+'</b> · '+esc(b.desc)+'<br><small>'+esc(b.d)+' · '+billStatus(b)+' al tercero</small></span></label>').join('')||'<small>'+(term?'Sin coincidencias.':'Este proyecto no tiene manifiestos pendientes de facturar.')+'</small>';
+  summary()
+ }
+ function changeProject(){
+  selected.clear();search.value='';available=availableForInvoice(projectField.value);
+  if(seed&&available.some(b=>b.id===seed.id))selected.add(seed.man);
+  draw()
+ }
+ list.onchange=e=>{let b=visible[e.target.dataset.pos];if(!b)return;if(e.target.checked)selected.add(b.man);else selected.delete(b.man);summary()};
+ bulk.onclick=()=>{let clear=visible.every(b=>selected.has(b.man));for(let b of visible)if(b.id!==seed?.id){if(clear)selected.delete(b.man);else selected.add(b.man)}draw()};
+ search.oninput=draw;search.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
+ if(seed)projectField.querySelectorAll('option').forEach(opt=>opt.disabled=opt.value!==seed.p);
+ projectField.onchange=changeProject;changeProject()
+}
 function edit(k,id='',link='',seed=null){
-let old=db.r.find(r=>r.id===id),r=old||{},inv=db.r.find(x=>x.id===(r.link||link)),isF=k==='f',payment=['in','out'].includes(k),due=inv?inv.a-paid(inv.id)+(r.a||0):0;
+let selected=new Set();let old=db.r.find(r=>r.id===id),r=old||{},inv=db.r.find(x=>x.id===(r.link||link)),isF=k==='f',payment=['in','out'].includes(k),due=inv?inv.a-paid(inv.id)+(r.a||0):0;
 let o=Object.fromEntries(db.p.filter(p=>p.mode).map(p=>[p.id,p.n]));if(!Object.keys(o).length||(!id&&!inv&&pid&&!o[pid])){go(4);editP(Math.max(0,db.p.findIndex(p=>p.id===pid)));return}
 let f=modal((id?'Editar · ':'Registrar · ')+(payment?'Pago independiente':kinds[k]),
 (inv?'<p class="note">'+esc(project(inv.p).n)+' · Factura '+esc(inv.no)+' · Disponible '+money(due)+'</p>':select('p','Proyecto configurado',o,r.p||seed?.p||pid))+
@@ -98,8 +128,9 @@ let f=modal((id?'Editar · ':'Registrar · ')+(payment?'Pago independiente':kind
 (k==='g'?select('w','Descontar de',dest,r.w):'')+
 '<div class="two">'+input('d','Fecha',r.d||today(),'date','required '+(inv?'min="'+inv.d+'"':''))+input('a','Valor (COP)',r.a?r.a/100:inv?due/100:'','number','required min=".01" step=".01" '+(inv?'max="'+due/100+'"':''))+'</div>'+
 (isF?input('no','Consecutivo de factura',r.no)+(!id?select('st','Estado',{f:'Facturado',paid:'Pagado'},'f'):''):'')+
-input('desc','Descripción / tercero',r.desc||inv?.desc||'')+input('man','Manifiestos separados por coma',r.man??inv?.man??seed?.man??'','text','placeholder="Ej. 1024, 1025"')+(isF?'<small>Los manifiestos sin factura del mismo proyecto se asociarán con sus pagos al guardar.</small>':''),a=>{
+input('desc','Descripción / tercero',r.desc||inv?.desc||'')+(isF?'<div class="pickBox"><b>Manifiestos sin facturar</b><input id="findMan" type="search" placeholder="Buscar por número, tercero o fecha" aria-label="Buscar manifiestos"><div class="line"><small id="pickCount"></small><button id="pickAll" type="button">Seleccionar visibles</button></div><div id="pickList"></div></div>'+ (id?input('man','Manifiestos actuales',r.man):'<details><summary>Agregar otros manifiestos manualmente</summary>'+input('man','Números separados por coma','','text','placeholder="Ej. 1024, 1025"')+'</details>'):input('man','Manifiestos separados por coma',r.man??inv?.man??'','text','placeholder="Ej. 1024, 1025"')),a=>{
 let value=cent(a.a),no=a.no?.trim().toUpperCase()||'',man=[...new Set(a.man.split(/[,;\n]+/).map(v=>v.trim()).filter(Boolean))].join(', ');
+if(isF)man=manifests([man,...selected].join(',')).join(', ');
 if(!a.desc.trim()||!Number.isSafeInteger(value)||value<=0)return 'Revisa el valor y la descripción.';
 if(isF&&(!no||db.r.some(x=>x.k==='f'&&x.id!==id&&x.no===no)))return 'El consecutivo debe ser único.';
 let matches=isF?bills().filter(b=>manifests(man).includes(b.man)):[];
@@ -110,7 +141,7 @@ if(isF&&id&&bills().some(b=>b.link===id&&(!manifests(man).includes(b.man)||a.p!=
 if(isF&&id&&(value<paid(id)||db.r.some(x=>x.k==='pay'&&x.link===id&&x.d<a.d)))return 'Revisa los cobros asociados en la matriz. Hay un cobro anterior o el valor es inferior a lo cobrado.';
 let next={k:a.k||k,id:id||uid(),p:inv?.p||a.p,d:a.d,a:value,no,man,desc:a.desc.trim(),w:a.w,link:inv?.id};
 save(d=>{if(id){d.r[d.r.findIndex(x=>x.id===id)]=next;if(isF)d.r.filter(x=>x.link===id).forEach(x=>x.p=next.p)}else{d.r.push(next);if(a.st==='paid')d.r.push({...next,id:uid(),k:'pay',no:'',link:next.id})}if(isF)for(let b of d.r)if(b.k==='vendor'&&!b.link&&matches.some(m=>m.id===b.id))assignBill(d,b,next)})
-},id?()=>{if(isF&&bills().some(b=>b.link===id))return alert('Hay cuentas de terceros vinculadas a esta factura.');if(isF&&paid(id))return alert('Elimina primero los cobros asociados desde la matriz.');save(d=>d.r=d.r.filter(x=>x.id!==id))}:null)}
+},id?()=>{if(isF&&bills().some(b=>b.link===id))return alert('Hay cuentas de terceros vinculadas a esta factura.');if(isF&&paid(id))return alert('Elimina primero los cobros asociados desde la matriz.');save(d=>d.r=d.r.filter(x=>x.id!==id))}:null);if(isF)invoicePicker(f,selected,seed)}
 const manifests=s=>[...new Set((s||'').split(/[,;\n]+/).map(v=>v.trim().toUpperCase()).filter(Boolean))],
 byId=id=>db.r.find(x=>x.id===id),bills=()=>db.r.filter(x=>x.k==='vendor'),payments=id=>db.r.filter(x=>x.k==='settle'&&x.bill===id),
 balance=b=>b.a-payments(b.id).reduce((s,x)=>s+x.a,0),billStatus=b=>!balance(b)?'Pagado':balance(b)<b.a?'Parcial':'Pendiente',
