@@ -5,6 +5,7 @@
 @media print{header,button,.tools,dialog,.noPrint{display:none!important}main,section{padding:0}.scroll{overflow:visible;max-height:none}td,th{font-size:9px;padding:4px;white-space:normal}article{break-inside:avoid}.hero,.hero small{color:black}@page{size:landscape;margin:10mm}}
 .service{display:grid;grid-template-columns:1fr 1fr 1.45fr;align-items:center;gap:24px;padding:20px 0;border-top:1px solid #e5edf3;overflow-wrap:anywhere}.service .tools{justify-content:end;margin:0}.service .track{margin:6px 0;height:6px}.service button{padding:8px 11px}.service input{accent-color:#007968}summary{cursor:pointer;color:#39607a}#multi{position:sticky;top:6px;z-index:2}dialog{max-height:91dvh;overflow:auto}form input,form select{width:100%}@media(max-width:950px){.service{grid-template-columns:1fr;gap:12px}.service .tools{justify-content:start}}
 .pickBox{background:#f2f7f9;border:1px solid #d8e6ed;padding:12px;border-radius:12px}.pickBox input[type=search]{margin-top:8px}.pickBox .line{margin:6px 0;gap:4px}.pickBox button{padding:6px 10px;font-size:12px}#pickList{max-height:195px;overflow:auto}.pickItem{display:flex;align-items:center;gap:12px;background:white;border-radius:8px;padding:9px;margin:4px 0;cursor:pointer;overflow-wrap:anywhere}.pickItem:has(:checked){background:#dcf6ed;color:#086757}.pickItem input[type=checkbox]{width:19px;height:19px;flex:none;accent-color:#007968}.pickItem b{color:#152f48}
+.allocation{display:grid;gap:10px;padding:15px;background:#edf8f5;border:1px solid #c9e9df;border-radius:12px}.allocation .line{margin:0}.allocation strong{font-size:21px}.allocation input:read-only{background:#f6faf9}.allocation small:empty{display:none}.allocation label{color:#214956}dialog:has(.allocation){width:min(680px,96%)}dialog:has(.allocation) form>.tools{position:sticky;bottom:-21px;background:white;padding-block:10px;margin:0}
 </style>
 <header><div class="bar"><div class="brand"><i>❯❯❯</i> TRANSINTERCOL</div><div class="grow"></div><nav id="nav"></nav><button id="exit" hidden onclick="logout()">Salir ↗</button></div></header>
 <main id="main"></main><dialog id="box"></dialog>
@@ -23,15 +24,94 @@ function logout(){if(busy)return;fetch(api+'/auth/v1/logout?scope=local',{method
 function login(){main.innerHTML='<section class="login"><span class="pill">Acceso privado</span><h1>Cuentas por proyecto</h1><p class="muted">Facturación, movimientos y reparto de ganancias</p><form id="access"><label>Correo de gerencia<input type="email" name="email" required autocomplete="username"></label><label>Contraseña<input name="password" type="password" required autocomplete="current-password"></label><div id="msg"></div><button class="primary">Ingresar →</button></form></section>';
 $('access').onsubmit=async e=>{e.preventDefault();let f=e.target;f.querySelector('button').disabled=true;try{token=refresh=null;await auth(Object.fromEntries(new FormData(f)));await sync()}catch(err){$('msg').textContent=err.message;f.querySelector('button').disabled=false}}}
 async function sync(){let [row]=await req(base+'?select=datos,revision,historico');if(!row)throw Error('Tu cuenta no tiene acceso a este módulo.');if([...row.datos.p,...row.datos.r].some(x=>!/^[a-z0-9-]+$/i.test(x.id))||row.datos.r.some(x=>!Object.hasOwn(kinds,x.k)))throw Error('Registro no válido');db=row.datos;rev=row.revision;hist=row.historico;$('exit').hidden=false;render()}
-async function save(change){if(busy)return;busy=true;let d=structuredClone(db);try{change(d);let result=await req(base+'?revision=eq.'+rev+'&select=revision','PATCH',{datos:d,revision:rev+1});if(!result.length){box.close();await sync();throw Error('Otro equipo guardó cambios. Se actualizó la vista. Repite tu operación.')}rev++;db=d;box.close();render()}catch(err){alert(err.message)}finally{busy=false}}
+async function save(change){if(busy)return;busy=true;let d=structuredClone(db);try{change(d);if(!checkParts(d))return;let result=await req(base+'?revision=eq.'+rev+'&select=revision','PATCH',{datos:d,revision:rev+1});if(!result.length){box.close();await sync();throw Error('Otro equipo guardó cambios. Se actualizó la vista. Repite tu operación.')}rev++;db=d;box.close();render()}catch(err){alert(err.message)}finally{busy=false}}
 const kinds={f:'Factura',g:'Gasto',in:'Entrada a Transintercol',out:'Salida de Transintercol',pay:'Cobro de factura',vendor:'Servicio de tercero',settle:'Pago a tercero'},dest={c:'Proyecto',t:'Transintercol',m:'Mauricio'},project=id=>db.p.find(p=>p.id===id),paid=id=>db.r.reduce((s,r)=>s+(r.k==='pay'&&r.link===id?r.a:0),0),state=r=>paid(r.id)>=r.a?'Pagado':'Facturado',range=d=>(!from||d>=from)&&(!to||d<=to),projects=()=>db.p.filter(p=>!pid||pid===p.id);
+function costMap(records){
+ const costs=new Map();
+ for(const x of records)if(x.k==='vendor'&&x.link)costs.set(x.link,(costs.get(x.link)||0)+x.a);
+ return costs
+}
+function validParts(t,m,total){
+ return [t,m,total].every(Number.isSafeInteger)&&t+m===total&&Math.min(0,total)<=t&&t<=Math.max(0,total)
+}
+function checkParts(d){
+ const costs=costMap(d.r);
+ for(const x of d.r){
+  if(!x.parts||!['f','g'].includes(x.k))continue;
+  let total=x.a-(x.k==='f'?costs.get(x.id)||0:0);
+  if(validParts(x.parts.t,x.parts.m,total))continue;
+  if(x.k==='g')throw Error('El reparto del gasto no coincide con su valor.');
+  let proposed=x.parts.pct!=null?Math.round(total*x.parts.pct/10000):Math.max(Math.min(0,total),Math.min(Math.max(0,total),x.parts.t));
+  let answer=prompt('Cambió el costo de la factura '+x.no+'. Disponible '+money(total)+'. Indica la parte de Transintercol en COP sin separadores de miles. El resto será de Mauricio.',String(proposed/100));
+  if(answer===null)return false;
+  let t=cent(answer.trim().replace(',','.'));
+  if(!answer.trim()||!validParts(t,total-t,total))throw Error('El reparto no es válido. No se guardaron los cambios.');
+  if(!confirm('Factura '+x.no+' · Transintercol '+money(t)+' · Mauricio '+money(total-t)+'. ¿Guardar el nuevo reparto?'))return false;
+  x.parts={t,m:total-t}
+ }
+ return true
+}
 function calc(p,end,start=false){
-let a={f:0,pay:0,c:0,t:0,m:0,in:0,out:0,vendor:0,settle:0,external:0};
-for(let r of db.r)if(r.p===p.id&&(!end||(start?r.d<end:r.d<=end)))a[r.k==='g'?r.w:r.k==='settle'&&r.payer!=='t'?'external':r.k]+=r.a;
-a.c+=a.vendor;
-let net=(basis==='fact'?a.f:a.pay)-a.c,share=p.mode==='fixed'?Math.min(Math.max(net,0),p.v):Math.round(net*(p.v||0)/10000);
-let t=p.side==='m'?net-share:share;
-return {...a,net:net-a.t-a.m,T:t-a.t,M:net-t-a.m,exp:a.c+a.t+a.m,cash:a.pay+a.in-a.out-a.c-a.t-a.m+a.vendor-a.settle}}
+ const a={f:0,pay:0,c:0,t:0,m:0,in:0,out:0,vendor:0,settle:0,external:0};
+ const rows=db.r.filter(r=>r.p===p.id&&(!end||(start?r.d<end:r.d<=end)));
+ const collected=new Map(),costs=costMap(rows);
+ for(const r of rows){
+  if(r.k==='g'&&r.parts){a.t+=r.parts.t;a.m+=r.parts.m;continue}
+  if(r.k==='pay')collected.set(r.link,(collected.get(r.link)||0)+r.a);
+  a[r.k==='g'?r.w:r.k==='settle'&&r.payer!=='t'?'external':r.k]+=r.a
+ }
+ a.c+=a.vendor;
+ let net=(basis==='fact'?a.f:a.pay)-a.c,manual=0,manualT=0;
+ for(const f of rows)if(f.k==='f'&&f.parts){
+  const total=f.parts.t+f.parts.m,received=basis==='fact'?f.a:collected.get(f.id)||0;
+  const available=received-(costs.get(f.id)||0);
+  const recognized=total>=0?Math.min(total,Math.max(0,available)):Math.max(total,Math.min(0,available));
+  manual+=recognized;
+  manualT+=recognized===total?f.parts.t:Math.round(recognized/total*f.parts.t)
+ }
+ const auto=net-manual,share=p.mode==='fixed'?Math.min(Math.max(auto,0),p.v):Math.round(auto*(p.v||0)/10000);
+ const t=manualT+(p.side==='m'?auto-share:share);
+ return {...a,net:net-a.t-a.m,T:t-a.t,M:net-t-a.m,exp:a.c+a.t+a.m,cash:a.pay+a.in-a.out-a.c-a.t-a.m+a.vendor-a.settle}
+}
+function splitLabel(r){
+ return r.parts?'Transintercol '+money(r.parts.t)+' · Mauricio '+money(r.parts.m):dest[r.w]||'Según proyecto'
+}
+function splitPanel(r,isF){
+ const choices={c:isF?'Según el proyecto':'Gasto común del proyecto',manual:'Valores manuales',pct:'Porcentaje',t:'100 % Transintercol',m:'100 % Mauricio'};
+ return '<div class="allocation">'+(isF?'<div class="line"><span>Costo de manifiestos</span><b id="serviceCost"></b></div>':'')+
+ '<div class="line"><b id="allocTitle"></b><strong id="available"></strong></div><small id="costWarning"></small>'+
+ select('allocation',isF?'Reparto de la factura':'Quién asume el gasto',choices,r.parts?(r.parts.pct!=null?'pct':'manual'):r.w||'c')+
+ '<div id="percentBlock" hidden>'+input('percent','% Transintercol',r.parts?.pct!=null?r.parts.pct/100:50,'number','min="0" max="100" step=".01"')+'</div>'+
+ '<div class="two" id="partInputs" hidden>'+input('shareT','Transintercol (COP)',r.parts?r.parts.t/100:'','number','step=".01"')+input('shareM','Mauricio (COP)',r.parts?r.parts.m/100:'','number','step=".01"')+'</div><small id="partNote"></small></div>'
+}
+function bindParts(form,selected,isF){
+ const e=form.elements;
+ let anchor='shareT';
+ function refresh(event){
+  const mode=e.allocation.value,manual=mode==='manual',pct=mode==='pct';
+  const ids=new Set(manifests([e.man.value,...selected].join(',')));
+  const matches=isF?bills().filter(b=>b.p===e.p.value&&ids.has(b.man)):[];
+  const cost=matches.reduce((a,x)=>a+x.a,0),total=cent(e.a.value||0)-cost;
+  if(isF)$('serviceCost').textContent=money(cost);
+  $('available').textContent=money(total);
+  $('available').className=total<0?'red':'green';
+  $('allocTitle').textContent=!isF?'Gasto por distribuir':total<0?'Pérdida por distribuir':'Ganancia disponible';
+  $('costWarning').textContent=isF?(ids.size>matches.length?(ids.size-matches.length)+' sin costo registrado. ':'')+'Antes de otros gastos del proyecto.':'';
+  $('partInputs').hidden=mode==='c';$('percentBlock').hidden=!pct;
+  e.percent.disabled=!pct;e.percent.required=pct;
+  for(let field of [e.shareT,e.shareM]){field.readOnly=!manual;field.required=manual;field.disabled=mode==='c'}
+  if(manual){
+   if(event?.target===e.shareM||event?.target===e.shareT)anchor=event.target.name;
+   if(e[anchor].value===''&&event?.target!==e[anchor])e[anchor].value='0';
+   e[anchor==='shareT'?'shareM':'shareT'].value=(total-cent(e[anchor].value))/100
+  }else if(mode!=='c'){
+   let t=pct?Math.round(total*cent(e.percent.value)/10000):mode==='t'?total:0;
+   e.shareT.value=t/100;e.shareM.value=(total-t)/100
+  }
+  $('partNote').textContent=mode==='c'?(rule(project(e.p.value))+' · Solo se aplica al saldo de reparto automático.'):!validParts(cent(e.shareT.value),cent(e.shareM.value),total)?'Revisa los valores. El reparto debe coincidir con el total.':manual?'Escribe el valor de cualquiera de las partes. La otra se calcula sola.':'Total distribuido · '+money(total)
+ }
+ form.refreshParts=refresh;form.addEventListener('input',refresh);form.addEventListener('change',refresh);refresh()
+}
 function result(p){let a=calc(p,to);if(from){let b=calc(p,from,true);for(let k in a)a[k]-=b[k]}return a}
 const names=['Resumen','Facturas','Matriz','Informes','Proyectos','Histórico','Manifiestos'],titles=['Resumen financiero','Control de facturas','Matriz de movimientos','Ganancias por proyecto','Mis proyectos','Cuenta de Mauricio · Excel','Manifiestos de terceros'];
 function go(i){tab=i;q='';statusF='';page=0;render()}
@@ -58,8 +138,17 @@ function report(ps,data,sum){
 let h=['Proyecto','Facturado','Cobrado','G. comunes','G. Trans','G. Mauricio','Gastos','Ganancia','Transintercol','Mauricio'],keys=['f','pay','c','t','m','exp','net','T','M'];
 let rows=[...ps.map((p,i)=>[p.n,...keys.map(k=>data[i][k])]),['TOTAL',...keys.map(sum)]];
 csv=[['Base',basis==='fact'?'Facturado':'Cobrado',from,to],h,...rows.map(([n,...a])=>[n,...a.map(x=>(x/100).toFixed(2).replace('.',','))])];
-$('view').innerHTML+='<section><div class="line"><h2>Resultado por proyecto</h2>'+btn('Exportar CSV','exportCSV()')+'</div>'+table(h,rows.map(([n,...a])=>'<tr>'+td('<b>'+esc(n)+'</b>')+a.map(x=>amt(x)).join('')+'</tr>'))+'<br><p class="note">Los pagos independientes solo afectan el flujo de caja. El reparto fijo se calcula sobre el acumulado del proyecto. El período muestra la diferencia entre los acumulados final e inicial. Los gastos propios se descuentan después del reparto.</p></section>';
-let gastos=db.r.filter(r=>['vendor','g'].includes(r.k)&&range(r.d)&&(!pid||r.p===pid));$('view').innerHTML+='<section><h2>Detalle de gastos</h2><br>'+table(['Fecha','Proyecto','Concepto','A cargo de','Manifiestos','Valor'],gastos.map(r=>'<tr>'+td(r.d)+td(esc(project(r.p).n))+td(esc(r.k==='vendor'?ref(r)+' · '+r.desc:r.desc),'wrap')+td(dest[r.w])+td(esc(r.man),'wrap')+amt(r.a)+'</tr>'))+'</section>'}
+$('view').innerHTML+='<section><div class="line"><h2>Resultado por proyecto</h2>'+btn('Exportar CSV','exportCSV()')+'</div>'+table(h,rows.map(([n,...a])=>'<tr>'+td('<b>'+esc(n)+'</b>')+a.map(x=>amt(x)).join('')+'</tr>'))+'<br><p class="note">Los pagos independientes solo afectan el flujo de caja. El reparto manual se aplica al margen de cada factura. En base cobrada, primero se cubre el costo de sus manifiestos y el margen positivo se distribuye en la proporción acordada. Los costos aún sin cubrir siguen la regla del proyecto. El reparto fijo solo aplica al saldo automático. El período muestra la diferencia entre los acumulados final e inicial. Los gastos propios se descuentan después del reparto.</p></section>';
+let manualInvoices=db.r.filter(x=>x.k==='f'&&x.parts&&range(x.d)&&(!pid||x.p===pid));
+if(manualInvoices.length){
+ let headers=['Fecha','Proyecto','Factura','Facturado','Manifiestos (costo)','Disponible','Transintercol','Mauricio'];
+ let details=manualInvoices.map(x=>[x.d,project(x.p).n,x.no,x.a,x.a-x.parts.t-x.parts.m,x.parts.t+x.parts.m,x.parts.t,x.parts.m]);
+ csv.push([],['Repartos acordados por fecha de factura'],headers,...details.map(row=>row.map((x,i)=>i<3?x:(x/100).toFixed(2).replace('.',','))));
+ $('view').innerHTML+='<section><h2>Repartos acordados por factura</h2><p class="muted">Importes completos por fecha de factura, antes de otros gastos y sin descontar cartera.</p>'+table(headers,details.map(row=>'<tr>'+row.map((x,i)=>i<3?td(esc(x)):amt(x)).join('')+'</tr>'))+'</section>'
+}
+let gastos=db.r.filter(r=>['vendor','g'].includes(r.k)&&range(r.d)&&(!pid||r.p===pid));
+csv.push([],['Detalle de gastos'],['Fecha','Proyecto','Concepto','A cargo de','Manifiestos','Valor'],...gastos.map(r=>[r.d,project(r.p).n,r.desc,splitLabel(r),r.man,(r.a/100).toFixed(2).replace('.',',')]));
+$('view').innerHTML+='<section><h2>Detalle de gastos</h2><br>'+table(['Fecha','Proyecto','Concepto','A cargo de','Manifiestos','Valor'],gastos.map(r=>'<tr>'+td(r.d)+td(esc(project(r.p).n))+td(esc(r.k==='vendor'?ref(r)+' · '+r.desc:r.desc),'wrap')+td(esc(splitLabel(r)),'wrap')+td(esc(r.man),'wrap')+amt(r.a)+'</tr>'))+'</section>'}
 function list(){
 let isH=tab===5,isF=tab===1;
 $('view').innerHTML=(isH?'<section><h2>Saldo del archivo · '+money(hist.at(-1)?.[5]||0)+'</h2><p>Histórico independiente en orden de Excel. Los saldos originales se conservan al filtrar. No participa en las ganancias.</p></section>':'')+'<section><div class="tools"><input class="grow" placeholder="Buscar descripción, factura, manifiesto…" value="'+esc(q)+'" oninput="q=this.value;page=0;rows()">'+(isH?'':'<select onchange="statusF=this.value;page=0;rows()">'+options({'':'Todos',...(isF?{Facturado:'Facturado',Pagado:'Pagado'}:kinds)},statusF)+'</select>')+btn('Exportar CSV','exportCSV()')+'</div><div id="rows"></div></section>';rows()}
@@ -69,13 +158,13 @@ let head,out=[],s=q.toLowerCase().trim(),raw=x=>(x/100).toFixed(2).replace('.','
 if(tab===5){head=['Fila','Fecha','Descripción','Debe','Haber','Saldo'];for(let r of hist){if(!r.join(' ').toLowerCase().includes(s))continue;let [i,d,n,a,b,c]=r;add([i,d,n,raw(a),raw(b),raw(c)],td(i)+td(esc(d)||'Sin fecha')+td(esc(n),'wrap')+amt(a)+amt(b)+amt(c))}}
 else{
 let isF=tab===1;
-head=isF?['Fecha','Proyecto','Factura','Manifiestos','Descripción','Valor','Cobrado','Pendiente','Estado']:['Fecha','Proyecto','Movimiento','Factura','Manifiestos','Descripción','Facturado','Debe','Haber','Saldo del filtro'];
-let bal=0;
+head=isF?['Fecha','Proyecto','Factura','Manifiestos','Descripción','Valor','Cobrado','Pendiente','Estado','Costo manifiestos','Disponible','Reparto']:['Fecha','Proyecto','Movimiento','Factura','Manifiestos','Descripción','Facturado','Debe','Haber','Saldo del filtro'];
+let bal=0,invoiceCosts=costMap(db.r);
 for(let r of db.r.filter(r=>(!pid||r.p===pid)&&range(r.d)&&(!isF||r.k==='f')&&(!statusF||(isF?state(r):r.k)===statusF)).sort((a,b)=>a.d.localeCompare(b.d))){
-let fields=[r.d,project(r.p).n,...(isF?[]:[kinds[r.k]+(r.k==='g'?' · '+dest[r.w]:'')]),ref(r),r.man,r.k==='vendor'?r.desc+' · '+money(r.a)+' · '+billStatus(r):r.k==='settle'?r.desc+' · '+money(r.a):r.desc];
+let fields=[r.d,project(r.p).n,...(isF?[]:[kinds[r.k]+(r.k==='g'?' · '+splitLabel(r):'')]),ref(r),r.man,r.k==='vendor'?r.desc+' · '+money(r.a)+' · '+billStatus(r):r.k==='settle'?r.desc+' · '+money(r.a):r.desc];
 if(!fields.join(' ').toLowerCase().includes(s))continue;
 let cells=fields.map((x,i)=>td(esc(x),i>=fields.length-2?'wrap':'')).join(''),action=r.k==='vendor'?btn('Ver cuenta',"showBill('"+r.id+"')"):r.k==='settle'?btn('Pagos',"historyBill('"+byId(r.bill).id+"')"):btn('Editar',"edit('"+r.k+"','"+r.id+"')");
-if(isF){let pa=paid(r.id),due=r.a-pa;add([...fields,raw(r.a),raw(pa),raw(due),state(r)],cells+amt(r.a)+amt(pa)+amt(due)+td('<span class="pill '+(due?'amber':'')+'">'+state(r)+'</span>')+td((due?btn('Cobrar',"edit('pay','','"+r.id+"')",'primary')+' ':'')+(bills().some(b=>b.link===r.id)?btn('CxP '+money(billTotal(bills().filter(b=>b.link===r.id))),"showInvoiceBills('"+r.id+"')"):'')+btn('＋ Tercero',"vendor('"+r.id+"')")+action))}
+if(isF){let pa=paid(r.id),due=r.a-pa,cost=invoiceCosts.get(r.id)||0;add([...fields,raw(r.a),raw(pa),raw(due),state(r),raw(cost),raw(r.a-cost),splitLabel(r)],cells+amt(r.a)+amt(pa)+amt(due)+td('<span class="pill '+(due?'amber':'')+'">'+state(r)+'</span>')+amt(cost)+amt(r.a-cost)+td(esc(splitLabel(r)),'wrap')+td((due?btn('Cobrar',"edit('pay','','"+r.id+"')",'primary')+' ':'')+(bills().some(b=>b.link===r.id)?btn('CxP '+money(billTotal(bills().filter(b=>b.link===r.id))),"showInvoiceBills('"+r.id+"')"):'')+btn('＋ Tercero',"vendor('"+r.id+"')")+action))}
 else{bal+=flow(r);let a=[r.k==='f'?r.a:0,Math.max(0,-flow(r)),Math.max(0,flow(r)),bal];add([...fields,...a.map(raw)],cells+a.map(x=>amt(x)).join('')+td(action))}
 }}
 csv.unshift(head);let max=Math.max(0,Math.ceil(out.length/75)-1);page=Math.min(page,max);
@@ -98,14 +187,14 @@ function invoicePicker(form,selected,seed){
  const projectField=form.elements.p,search=$('findMan'),list=$('pickList'),bulk=$('pickAll'),count=$('pickCount');
  let available=[],visible=[];
  function summary(){
-  count.textContent=selected.size+' de '+available.length+' seleccionados';
+  form.refreshParts?.();count.textContent=selected.size+' de '+available.length+' seleccionados';
   bulk.disabled=!visible.some(b=>b.id!==seed?.id);
   bulk.textContent=visible.length&&visible.every(b=>selected.has(b.man))?'Desmarcar visibles':'Seleccionar visibles'
  }
  function draw(){
   let term=search.value.toLowerCase().trim();
   visible=available.filter(b=>[b.man,b.desc,b.d].join(' ').toLowerCase().includes(term));
-  list.innerHTML=visible.map((b,i)=>'<label class="pickItem"><input type="checkbox" data-pos="'+i+'" '+(selected.has(b.man)?'checked ':'')+(seed?.id===b.id?'disabled':'')+'><span><b>'+esc(b.man)+'</b> · '+esc(b.desc)+'<br><small>'+esc(b.d)+' · '+billStatus(b)+' al tercero</small></span></label>').join('')||'<small>'+(term?'Sin coincidencias.':'Este proyecto no tiene manifiestos pendientes de facturar.')+'</small>';
+  list.innerHTML=visible.map((b,i)=>'<label class="pickItem"><input type="checkbox" data-pos="'+i+'" '+(selected.has(b.man)?'checked ':'')+(seed?.id===b.id?'disabled':'')+'><span><b>'+esc(b.man)+'</b> · '+esc(b.desc)+'<br><small>'+esc(b.d)+' · Costo '+money(b.a)+' · '+billStatus(b)+' al tercero</small></span></label>').join('')||'<small>'+(term?'Sin coincidencias.':'Este proyecto no tiene manifiestos pendientes de facturar.')+'</small>';
   summary()
  }
  function changeProject(){
@@ -125,10 +214,10 @@ let o=Object.fromEntries(db.p.filter(p=>p.mode).map(p=>[p.id,p.n]));if(!Object.k
 let f=modal((id?'Editar · ':'Registrar · ')+(payment?'Pago independiente':kinds[k]),
 (inv?'<p class="note">'+esc(project(inv.p).n)+' · Factura '+esc(inv.no)+' · Disponible '+money(due)+'</p>':select('p','Proyecto configurado',o,r.p||seed?.p||pid))+
 (payment?select('k','Dirección',{in:kinds.in,out:kinds.out},k)+'<p class="note">Para pagar manifiestos de terceros usa Manifiestos. Solo afecta caja. Usa Cobrar en Facturas para recibir abonos y Gasto para descontar costos. Registra cada movimiento una sola vez.</p>':'')+
-(k==='g'?select('w','Descontar de',dest,r.w):'')+
+
 '<div class="two">'+input('d','Fecha',r.d||today(),'date','required '+(inv?'min="'+inv.d+'"':''))+input('a','Valor (COP)',r.a?r.a/100:inv?due/100:'','number','required min=".01" step=".01" '+(inv?'max="'+due/100+'"':''))+'</div>'+
 (isF?input('no','Consecutivo de factura',r.no)+(!id?select('st','Estado',{f:'Facturado',paid:'Pagado'},'f'):''):'')+
-input('desc','Descripción / tercero',r.desc||inv?.desc||'')+(isF?'<div class="pickBox"><b>Manifiestos sin facturar</b><input id="findMan" type="search" placeholder="Buscar por número, tercero o fecha" aria-label="Buscar manifiestos"><div class="line"><small id="pickCount"></small><button id="pickAll" type="button">Seleccionar visibles</button></div><div id="pickList"></div></div>'+ (id?input('man','Manifiestos actuales',r.man):'<details><summary>Agregar otros manifiestos manualmente</summary>'+input('man','Números separados por coma','','text','placeholder="Ej. 1024, 1025"')+'</details>'):input('man','Manifiestos separados por coma',r.man??inv?.man??'','text','placeholder="Ej. 1024, 1025"')),a=>{
+input('desc','Descripción / tercero',r.desc||inv?.desc||'')+(isF?'<div class="pickBox"><b>Manifiestos sin facturar</b><input id="findMan" type="search" placeholder="Buscar por número, tercero o fecha" aria-label="Buscar manifiestos"><div class="line"><small id="pickCount"></small><button id="pickAll" type="button">Seleccionar visibles</button></div><div id="pickList"></div></div>'+ (id?input('man','Manifiestos actuales',r.man):'<details><summary>Agregar otros manifiestos manualmente</summary>'+input('man','Números separados por coma','','text','placeholder="Ej. 1024, 1025"')+'</details>'):input('man','Manifiestos separados por coma',r.man??inv?.man??'','text','placeholder="Ej. 1024, 1025"'))+((isF||k==='g')?splitPanel(r,isF):''),a=>{
 let value=cent(a.a),no=a.no?.trim().toUpperCase()||'',man=[...new Set(a.man.split(/[,;\n]+/).map(v=>v.trim()).filter(Boolean))].join(', ');
 if(isF)man=manifests([man,...selected].join(',')).join(', ');
 if(!a.desc.trim()||!Number.isSafeInteger(value)||value<=0)return 'Revisa el valor y la descripción.';
@@ -140,8 +229,20 @@ if(isF&&db.r.some(x=>x.k==='f'&&x.id!==id&&manifests(x.man).some(m=>manifests(ma
 if(isF&&id&&bills().some(b=>b.link===id&&(!manifests(man).includes(b.man)||a.p!==b.p||no!==r.no)))return 'Hay servicios vinculados. Conserva su factura, proyecto y manifiestos.';
 if(isF&&id&&(value<paid(id)||db.r.some(x=>x.k==='pay'&&x.link===id&&x.d<a.d)))return 'Revisa los cobros asociados en la matriz. Hay un cobro anterior o el valor es inferior a lo cobrado.';
 let next={k:a.k||k,id:id||uid(),p:inv?.p||a.p,d:a.d,a:value,no,man,desc:a.desc.trim(),w:a.w,link:inv?.id};
-save(d=>{if(id){d.r[d.r.findIndex(x=>x.id===id)]=next;if(isF)d.r.filter(x=>x.link===id).forEach(x=>x.p=next.p)}else{d.r.push(next);if(a.st==='paid')d.r.push({...next,id:uid(),k:'pay',no:'',link:next.id})}if(isF)for(let b of d.r)if(b.k==='vendor'&&!b.link&&matches.some(m=>m.id===b.id))assignBill(d,b,next)})
-},id?()=>{if(isF&&bills().some(b=>b.link===id))return alert('Hay cuentas de terceros vinculadas a esta factura.');if(isF&&paid(id))return alert('Elimina primero los cobros asociados desde la matriz.');save(d=>d.r=d.r.filter(x=>x.id!==id))}:null);if(isF)invoicePicker(f,selected,seed)}
+if(isF||k==='g'){
+ let mode=a.allocation||a.w||'c',total=value-matches.reduce((s,b)=>s+b.a,0);
+ if(k==='g')next.w=['manual','pct'].includes(mode)?'split':mode;
+ if(mode!=='c'&&(isF||['manual','pct'].includes(mode))){
+  let pct=mode==='pct'?cent(a.percent):null;
+  if(pct!==null&&(!Number.isInteger(pct)||pct<0||pct>10000))return 'Revisa el porcentaje.';
+  let t=mode==='manual'?cent(a.shareT):mode==='pct'?Math.round(total*pct/10000):mode==='t'?total:0;
+  let m=mode==='manual'?cent(a.shareM):total-t;
+  if(!validParts(t,m,total))return 'Los dos valores deben sumar '+money(total)+' y tener el mismo signo del total.';
+  next.parts={t,m,pct}
+ }
+}
+save(d=>{if(id){d.r[d.r.findIndex(x=>x.id===id)]=next;if(isF)d.r.filter(x=>x.link===id).forEach(x=>x.p=next.p)}else{d.r.push(next);if(a.st==='paid')d.r.push({...next,parts:undefined,id:uid(),k:'pay',no:'',link:next.id})}if(isF)for(let b of d.r)if(b.k==='vendor'&&!b.link&&matches.some(m=>m.id===b.id))assignBill(d,b,next)})
+},id?()=>{if(isF&&bills().some(b=>b.link===id))return alert('Hay cuentas de terceros vinculadas a esta factura.');if(isF&&paid(id))return alert('Elimina primero los cobros asociados desde la matriz.');save(d=>d.r=d.r.filter(x=>x.id!==id))}:null);if(isF)invoicePicker(f,selected,seed);if(isF||k==='g')bindParts(f,selected,isF)}
 const manifests=s=>[...new Set((s||'').split(/[,;\n]+/).map(v=>v.trim().toUpperCase()).filter(Boolean))],
 byId=id=>db.r.find(x=>x.id===id),bills=()=>db.r.filter(x=>x.k==='vendor'),payments=id=>db.r.filter(x=>x.k==='settle'&&x.bill===id),
 balance=b=>b.a-payments(b.id).reduce((s,x)=>s+x.a,0),billStatus=b=>!balance(b)?'Pagado':balance(b)<b.a?'Parcial':'Pendiente',
